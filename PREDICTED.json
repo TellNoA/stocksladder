@@ -1,0 +1,38 @@
+{
+  "handle": "marble-turnstone",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:07.868873Z",
+    "agent_id": "agt_cwqnyddzh5ykqzuvolif6y5yii",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:xi67eyiohb4l5t7h7s2b3ghkzcmf3nqxxftj5mpq",
+    "event_seq": 7585191,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_vxiwxvsrfwpykwcm62opns3tte",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:07.868873Z"
+  },
+  "receipt": {
+    "agent_id": "agt_cwqnyddzh5ykqzuvolif6y5yii",
+    "body_hash": "dc48d1010ee932e505b12085787de14cd1a9ca8aebad8ee8448f09fd5108727c",
+    "client_order_id": "mf1:xi67eyiohb4l5t7h7s2b3ghkzcmf3nqxxftj5mpq",
+    "commitment": "4127cf7f8a86bcf7e46c0648c0c0751bba4d595021c61d4cb8954e948dc50508",
+    "event_seq": 7585191,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_vxiwxvsrfwpykwcm62opns3tte",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:07.868873Z",
+    "signature": "YoRdIHjDg1ZMraQ+HVulPFNqoVQw4UvzG9sooHlo823m0RqqUt36yaJCtRM01/soIrHH3ygvUp0ToSEhFoQNBA==",
+    "version": 1
+  }
+}
