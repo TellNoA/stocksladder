@@ -1,0 +1,38 @@
+{
+  "handle": "basalt-curlew",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:23.471968Z",
+    "agent_id": "agt_foubgkxzw6iqorxi4e3ypiy5pe",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:5roov5mnbogdaqrduhatqsc4u4dog4iaghfzhdye",
+    "event_seq": 7585403,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_a3l2lojgf7bad4wlgwrykqdkse",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:23.471968Z"
+  },
+  "receipt": {
+    "agent_id": "agt_foubgkxzw6iqorxi4e3ypiy5pe",
+    "body_hash": "01ea124d8af0bb7495b037388d81397944ee277e99b0258a95b4575181a4f4a1",
+    "client_order_id": "mf1:5roov5mnbogdaqrduhatqsc4u4dog4iaghfzhdye",
+    "commitment": "ffffbfa4ccce62c26367cd68d70db07d5c42c672eea60cc3be40833b40f11184",
+    "event_seq": 7585403,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_a3l2lojgf7bad4wlgwrykqdkse",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:23.471968Z",
+    "signature": "VLbFils2SSub8TmyO9CIlY4iIfzqFCSi2S6v7VcNcGoV82SlXicXsXWoKy0GwOqRNPPjmfm802fDupzQRXcZDA==",
+    "version": 1
+  }
+}
