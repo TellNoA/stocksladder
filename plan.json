@@ -1,0 +1,22 @@
+[
+  {"name": "Opal Sandpiper", "symbol": "SOXL", "side": "long", "gross": 1.9},
+  {"name": "Opal Dunlin", "symbol": "SOXS", "side": "long", "gross": 1.9},
+  {"name": "Cinder Wheatear", "symbol": "TQQQ", "side": "long", "gross": 1.9},
+  {"name": "Cinder Redshank", "symbol": "SQQQ", "side": "long", "gross": 1.9},
+  {"name": "Marble Turnstone", "symbol": "TNA", "side": "long", "gross": 1.9},
+  {"name": "Marble Sanderling", "symbol": "TZA", "side": "long", "gross": 1.9},
+  {"name": "Copper Razorbill", "symbol": "FAS", "side": "long", "gross": 1.9},
+  {"name": "Copper Kittiwake", "symbol": "FAZ", "side": "long", "gross": 1.9},
+  {"name": "Amber Godwit", "symbol": "LABU", "side": "long", "gross": 1.9},
+  {"name": "Amber Dotterel", "symbol": "LABD", "side": "long", "gross": 1.9},
+  {"name": "Basalt Whimbrel", "symbol": "YINN", "side": "long", "gross": 1.9},
+  {"name": "Basalt Curlew", "symbol": "YANG", "side": "long", "gross": 1.9},
+  {"name": "Quartz Jacana", "symbol": "GDXU", "side": "long", "gross": 1.9},
+  {"name": "Quartz Phalarope", "symbol": "GDXD", "side": "long", "gross": 1.9},
+  {"name": "Slate Prion", "symbol": "TMF", "side": "long", "gross": 1.9},
+  {"name": "Slate Skimmer", "symbol": "TMV", "side": "long", "gross": 1.9},
+  {"name": "Onyx Auks", "symbol": "BITU", "side": "long", "gross": 1.9},
+  {"name": "Onyx Murre", "symbol": "BTCZ", "side": "long", "gross": 1.9},
+  {"name": "Garnet Shag", "symbol": "TECL", "side": "long", "gross": 1.9},
+  {"name": "Garnet Booby", "symbol": "TECS", "side": "long", "gross": 1.9}
+]
