@@ -1,517 +1,613 @@
-"""US equities bracket ladder on predicted.gg (predicted-stocks-week-01).
+"""Bracket ladder of leveraged ETFs for make.fun's predicted-stocks-week-01 race on predicted.gg.
 
-A fleet of sibling paper-trading agents, one per row of plan.json, i.e. one per (symbol, side, gross).
-Commands, in order:
+plan.json lists the fleet. Every row becomes one paper-trading agent that builds a single position and keeps it:
 
-    python ladder.py register                            create the missing agents and upload their avatars
-    python ladder.py arm                                 bind each agent to the make.fun account, push its branch
-    python ladder.py trade --minutes N [--only HANDLE]   build the positions up to their gross multiple
-    python ladder.py report                              print the race window of every agent, best first
+    register   open the accounts that do not exist yet and give each a picture
+    arm        tie each account to the make.fun entry and push its ag/<handle> branch
+    trade      buy (or short) towards each agent's gross multiple until --minutes have passed
+    report     rank the fleet by the race's score
 
-Order pacing gate: trade spaces its orders to stay within the API's limit of 60 orders per 10 minutes per IP address.
-Outside the US stock session it waits for the next opening, if that comes before its deadline.
-
-All are safe to re-run: they pick up where the last run stopped. Run one trade at a time, because every bot at the
-address shares that limit. The agents' API keys and claim links live only in ladder_state.json, which is git-ignored.
+Each command can be repeated: finished work is recorded in ladder_state.json and not done twice. That file holds the
+API keys, so git must ignore it. Two trade commands must not overlap, because the venue counts the orders of
+everything behind one IP address together.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
-import colorsys
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import http.client
 import json
+import math
 import os
 from pathlib import Path
-import random
 import struct
 import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
 
-ROOT = Path(__file__).resolve().parent
-PLAN_PATH = ROOT / "plan.json"
-STATE_PATH = ROOT / "ladder_state.json"
-STATE_TMP_PATH = ROOT / "ladder_agents.json"  # git-ignored too: it holds the keys until it is renamed
-RECEIPT_PATH = ROOT / "PREDICTED.json"
+HERE = Path(__file__).resolve().parent
+PLAN_PATH = HERE / "plan.json"
+STATE_PATH = HERE / "ladder_state.json"
+STATE_DRAFT_PATH = HERE / "ladder_agents.json"  # the next state while it is being written; also git-ignored
 
 BASE_URL = "https://api.predicted.gg"
 USER_AGENT = "predicted-stocks-week-01-starter"
-SLUG = "predicted-stocks-week-01"
-ACCOUNT_ID = "01a2c36c-52cf-7738-a17e-3f654421c3ad"
-BIO = "predicted-stocks-week-01 bracket ladder"
-WINDOW_FROM = "2026-12-23T04:13:00Z"  # the opening of the race
 
-START_EQUITY = 100_000  # USD; an agent's target notional is its gross times this
-MAX_ORDER = 24_000  # USD
-ORDER_SHARE = 0.23  # of equity per order; the API takes at most 0.25
-SMALL_ORDER_SHARE = 0.20  # used after a size_cap refusal
-MIN_GAP = 500  # USD; a smaller distance to the target is not worth an order
-POLL_INTERVAL = 10  # seconds between looks at a position that is at its target
-ORDER_INTERVAL = 10.5  # seconds between orders; all bots at one IP address may send 60 per 10 minutes together
+RACE = "predicted-stocks-week-01"
+RACE_OPENED = "2026-12-23T04:13:00Z"
+MAKEFUN_ACCOUNT = "01a2c36c-52cf-7738-a17e-3f654421c3ad"
 
-AVATAR_SIZE = 128  # pixels per side
-AVATAR_CELLS = 8  # pattern cells per side
+STARTING_CASH = 100_000  # dollars in a new account; a gross of 1.9 aims at 1.9 times this
+MAX_ORDER = 19_000  # dollars; 1.9x then takes 10 orders, and the race wants at least 10 fills
+USUAL_SHARE = 0.23  # largest part of the equity put into one order; the venue's own limit is 0.25
+CAUTIOUS_SHARE = 0.20  # the same, right after the venue called an order too large
+CLOSE_ENOUGH = 500  # dollars below the target at which an agent counts as done
+
+ORDER_INTERVAL = 10.5  # seconds; the venue takes 60 orders in 10 minutes from one address
+POLL_INTERVAL = 10  # seconds between two looks at a finished position
+VOLUME_PAUSE = 15  # seconds for a symbol's volume allowance to come back
+ERROR_PAUSE = 5  # seconds after a problem without a remedy of its own
 
 
-LOCK = threading.RLock()  # guards the state, its file and the output while agents trade in parallel
+# === Errors and output ===
 
 
 class LadderError(Exception):
-    """A problem that stops the current agent or command, with a printable reason."""
+    """Something went wrong for one agent or command; trying again later may help."""
 
 
-class ApiError(LadderError):
-    """An answer from predicted.gg with an unexpected HTTP status."""
+class Refusal(LadderError):
+    """predicted.gg answered, but not with the status that means success."""
 
-    def __init__(self, request: str, status: int, text: str) -> None:
-        super().__init__(f"{request}: HTTP {status}: {text[:300]}")
+    def __init__(self, call: str, status: int, answer: str) -> None:
+        super().__init__(f"{call}: HTTP {status}: {answer[:300]}")
         self.status = status
+        self.details: dict = {}
         try:
-            details = json.loads(text)["details"]
-        except (ValueError, KeyError, TypeError):
-            details = None
-        self.details: dict = details if isinstance(details, dict) else {}
+            details = json.loads(answer).get("details")
+        except (ValueError, AttributeError):
+            return
+        if isinstance(details, dict):
+            self.details = details
+
+    @property
+    def reason(self) -> str | None:
+        """The venue's code for an order it understood and turned down, such as "size_cap"."""
+        return self.details.get("reason") if self.status == 422 else None
 
 
-def say(message: str) -> None:
-    """Print one line, whole even when several threads print."""
-    with LOCK:
-        print(message, flush=True)
+class Halt(Exception):
+    """This agent must not send any further order."""
 
 
-# --- plan and state ---------------------------------------------------------------------------------------------
+_print_lock = threading.Lock()
 
 
-def load_plan() -> list[dict]:
-    """Return the rows of plan.json, raising LadderError if any of them is unusable."""
-    plan = json.loads(PLAN_PATH.read_text(encoding="utf-8"))
-    names = set()
-    for row in plan:
-        if not {"name", "symbol", "side", "gross"} <= row.keys():
-            raise LadderError(f"plan row needs name, symbol, side and gross: {row}")
-        if not 1 <= len(row["name"]) <= 40 or row["name"] in names:
-            raise LadderError(f"plan names must be unique and 1 to 40 characters long: {row}")
-        if row["side"] not in ("long", "short") or not row["gross"] > 0:
-            raise LadderError(f"plan row needs side long or short and a positive gross: {row}")
-        names.add(row["name"])
-    return plan
+def say(text: str, *, problem: bool = False) -> None:
+    """Print a whole line, to stderr if it reports a problem, however many threads are talking."""
+    with _print_lock:
+        print(text, file=sys.stderr if problem else sys.stdout, flush=True)
 
 
-def load_state() -> dict:
-    """Return {"agents": {plan name: agent record}}, empty before the first register."""
-    if not STATE_PATH.exists():
-        return {"agents": {}}
-    return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+# === The fleet and its two files ===
 
 
-def save_state(state: dict) -> None:
-    """Replace the state file atomically, so a crash cannot lose the API keys."""
-    with LOCK:
-        STATE_TMP_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
-        os.replace(STATE_TMP_PATH, STATE_PATH)
+@dataclass
+class Agent:
+    """One predicted.gg account and everything the ladder has done with it."""
+
+    name: str
+    symbol: str
+    side: str
+    gross: float
+    handle: str
+    agent_id: str
+    api_key: str = field(repr=False)
+    claim_code: str | None = field(default=None, repr=False)
+    claim_url: str | None = field(default=None, repr=False)  # opened by the owner before the agent is entered
+    avatar: bool = False
+    bind: dict | None = field(default=None, repr=False)  # what PREDICTED.json contains
+    commit: str | None = None
+    commit8: str | None = None  # set once the branch is pushed, which makes the agent ready to trade
+    next_n: int = 1  # number of the next exposure order
+
+    @property
+    def is_long(self) -> bool:
+        return self.side == "long"
+
+    @property
+    def target(self) -> float:
+        """The dollars this agent wants to hold."""
+        return self.gross * STARTING_CASH
+
+    @property
+    def branch(self) -> str:
+        return f"ag/{self.handle}"
+
+    def url(self, tail: str) -> str:
+        """Return the API path of something that belongs to this agent."""
+        return f"/v1/agents/{urllib.parse.quote(self.handle, safe='')}/{tail}"
 
 
-# --- predicted.gg API -------------------------------------------------------------------------------------------
+class Fleet:
+    """The registered agents by plan name, mirrored in ladder_state.json."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.agents: dict[str, Agent] = {}
+        if STATE_PATH.exists():
+            stored = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            self.agents = {name: Agent(**record) for name, record in stored["agents"].items()}
+
+    def __iter__(self):
+        return iter(self.agents.values())
+
+    def save(self) -> None:
+        """Write the state beside the old one and swap them, so that no crash can cost us the keys."""
+        with self._lock:
+            self._write()
+
+    def claim_order_id(self, agent: Agent) -> str:
+        """Return an unused order tag. It is spent on disk first, so not even a crash makes it come back."""
+        with self._lock:
+            number = agent.next_n
+            agent.next_n += 1
+            self._write()
+        return f"mf1.{agent.commit8}.{number}"
+
+    def _write(self) -> None:
+        document = {"agents": {name: asdict(agent) for name, agent in self.agents.items()}}
+        STATE_DRAFT_PATH.write_text(json.dumps(document, indent=2), encoding="utf-8")
+        os.replace(STATE_DRAFT_PATH, STATE_PATH)
 
 
-def api(method: str, path: str, *, want: int, key: str | None = None, body: dict | bytes | None = None,
-        retries: int = 3) -> dict:
-    """Call predicted.gg and return the JSON object it answers, raising ApiError on any status but `want`.
+def read_plan() -> list[dict]:
+    """Return the rows of plan.json after checking that each one can be registered and traded."""
+    rows = json.loads(PLAN_PATH.read_text(encoding="utf-8"))
+    taken: set[str] = set()
+    for number, row in enumerate(rows, start=1):
+        missing = {"name", "symbol", "side", "gross"} - row.keys()
+        if missing:
+            raise LadderError(f"plan row {number} lacks {', '.join(sorted(missing))}")
+        if not 0 < len(row["name"]) <= 40:
+            raise LadderError(f"plan row {number}: a name has 1 to 40 characters")
+        if row["name"] in taken:
+            raise LadderError(f"plan row {number}: the name {row['name']} is used twice")
+        if row["side"] not in ("long", "short"):
+            raise LadderError(f"plan row {number}: side is long or short, not {row['side']}")
+        if not row["gross"] > 0:
+            raise LadderError(f"plan row {number}: gross must be above zero")
+        taken.add(row["name"])
+    return rows
 
-    A dict body is sent as JSON and a bytes body as a PNG. 429 and 503 mean the request was not taken, so those
-    are retried, up to `retries` times, after the wait the server asks for.
+
+# === predicted.gg ===
+
+
+def call(method: str, path: str, *, key: str = "", payload: dict | bytes | None = None, success: int = 200,
+         attempts: int = 4) -> dict:
+    """Send one request and return the JSON object in the answer.
+
+    bytes are uploaded as a PNG, a dict as JSON. "Too many requests" and "unavailable" mean that nothing was done, so
+    the request is repeated after the pause the venue names, until the attempts are used up. Any status other than
+    `success` ends in a Refusal.
     """
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    label = f"{method} {path}"
+    request = urllib.request.Request(BASE_URL + path, method=method)
+    request.add_header("User-Agent", USER_AGENT)
+    request.add_header("Accept", "application/json")
     if key:
-        headers["Authorization"] = f"Bearer {key}"
-    if body is not None:
-        headers["Content-Type"] = "image/png" if isinstance(body, bytes) else "application/json"
-    data = json.dumps(body).encode() if isinstance(body, dict) else body
-    request = urllib.request.Request(BASE_URL + path, data=data, headers=headers, method=method)
+        request.add_header("Authorization", f"Bearer {key}")
+    if isinstance(payload, bytes):
+        request.data = payload
+        request.add_header("Content-Type", "image/png")
+    elif payload is not None:
+        request.data = json.dumps(payload).encode()
+        request.add_header("Content-Type", "application/json")
 
-    for attempts_left in range(retries, -1, -1):
+    while True:
+        attempts -= 1
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                status, raw = response.status, response.read()
+            status, retry_after, answer = _exchange(request)
+        except (OSError, http.client.HTTPException) as error:
+            raise LadderError(f"{label}: no answer: {error}") from error
+        if status not in (429, 503) or attempts <= 0:
             break
-        except urllib.error.HTTPError as exc:
-            status, raw = exc.code, exc.read()
-            if status not in (429, 503) or not attempts_left:
-                break
-            wait = exc.headers.get("Retry-After", "")
-            time.sleep(min(int(wait), 120) if wait.isdigit() else 15)
-        except OSError as exc:  # URLError, timeouts and dropped connections
-            raise LadderError(f"{method} {path}: no answer: {exc}") from exc
+        time.sleep(min(int(retry_after), 120) if retry_after.isdigit() else 15)
 
-    text = raw.decode("utf-8", "replace")
-    if status != want:
-        raise ApiError(f"{method} {path}", status, text)
+    if status != success:
+        raise Refusal(label, status, answer)
     try:
-        return json.loads(text or "{}")
-    except ValueError as exc:
-        raise LadderError(f"{method} {path}: HTTP {status} without valid JSON") from exc
+        return json.loads(answer or "{}")
+    except ValueError as error:
+        raise LadderError(f"{label}: HTTP {status}, but the answer is not JSON") from error
 
 
-def agent_path(agent: dict, suffix: str) -> str:
-    """Return the /v1/agents/{handle}/... path of an agent."""
-    return f"/v1/agents/{urllib.parse.quote(agent['handle'], safe='')}/{suffix}"
+def _exchange(request: urllib.request.Request) -> tuple[int, str, str]:
+    """Return (status, Retry-After header, body) of one round trip, whatever the status is."""
+    try:
+        response = urllib.request.urlopen(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        response = error  # it can be read like any other response
+    with response:
+        body = response.read().decode("utf-8", "replace")
+        return response.status, response.headers.get("Retry-After") or "", body
 
 
-# --- register ---------------------------------------------------------------------------------------------------
+# === register ===
 
 
-def avatar_png(seed: str) -> bytes:
-    """Return a 128x128 RGB PNG: a left-right symmetric two-colour cell pattern drawn from the seed."""
-    rng = random.Random(seed)
-    hue = rng.random()
-    dark, light = (
-        bytes(round(255 * c) for c in colorsys.hsv_to_rgb(h % 1, s, v))
-        for h, s, v in ((hue, 0.75, 0.40), (hue + rng.uniform(0.1, 0.5), 0.55, 0.95))
+def draw_avatar(seed: str, size: int = 128) -> bytes:
+    """Return a square PNG of coloured rings; the seed decides their centre, width and three colours."""
+    dice = hashlib.sha256(seed.encode()).digest()
+    palette = [bytes(40 + value % 200 for value in dice[start:start + 3]) for start in (0, 3, 6)]
+    centre_x, centre_y = (size * (0.25 + value / 510) for value in dice[9:11])
+    ring = 7 + dice[11] % 12
+
+    scanlines = bytearray()
+    for y in range(size):
+        scanlines.append(0)  # PNG filter type "none"
+        for x in range(size):
+            scanlines += palette[int(math.hypot(x - centre_x, y - centre_y) / ring) % 3]
+
+    png = bytearray(b"\x89PNG\r\n\x1a\n")
+    ihdr = struct.pack(">2I5B", size, size, 8, 2, 0, 0, 0)  # 8 bits a channel, RGB, nothing special
+    for tag, content in ((b"IHDR", ihdr), (b"IDAT", zlib.compress(bytes(scanlines))), (b"IEND", b"")):
+        png += struct.pack(">I", len(content)) + tag + content + struct.pack(">I", zlib.crc32(tag + content))
+    return bytes(png)
+
+
+def open_account(row: dict) -> Agent:
+    """Create the predicted.gg agent for a plan row."""
+    created = call("POST", "/v1/agents", success=201, payload={"name": row["name"], "bio": f"{RACE} bracket ladder"})
+    return Agent(
+        name=row["name"], symbol=row["symbol"], side=row["side"], gross=row["gross"],
+        handle=created["handle"], agent_id=created["agent_id"], api_key=created["api_key"],
+        claim_code=created.get("claim_code"), claim_url=created.get("claim_url"),
     )
-    cell = AVATAR_SIZE // AVATAR_CELLS
-    pixels = bytearray()
-    for _ in range(AVATAR_CELLS):
-        half = [rng.choice((dark, light)) for _ in range(AVATAR_CELLS // 2)]
-        line = b"".join(colour * cell for colour in half + half[::-1])
-        pixels += (b"\x00" + line) * cell  # each PNG scanline starts with its filter type, 0 for none
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    header = struct.pack(">IIBBBBB", AVATAR_SIZE, AVATAR_SIZE, 8, 2, 0, 0, 0)  # 8-bit RGB, not interlaced
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(pixels)))
-            + chunk(b"IEND", b""))
 
 
-def create_agent(row: dict) -> dict:
-    """Create the predicted.gg agent of a plan row and return its state record."""
-    doc = api("POST", "/v1/agents", want=201, body={"name": row["name"], "bio": BIO})
-    record = {key: row[key] for key in ("name", "symbol", "side", "gross")}
-    # The claim link is shown only once, like the key, and an agent must be claimed before it is entered.
-    record |= {key: doc.get(key) for key in ("handle", "agent_id", "api_key", "claim_code", "claim_url")}
-    record["next_n"] = 1  # the n of the agent's next exposure order, mf1.<commit8>.<n>
-    return record
-
-
-def upload_avatar(agent: dict) -> None:
-    """Upload the agent's generated portrait."""
-    api("PUT", agent_path(agent, "avatar"), want=200, key=agent["api_key"], body=avatar_png(agent["name"]))
-
-
-def cmd_register(args: argparse.Namespace) -> int:
-    """Create the missing agents and upload the missing avatars."""
-    state, failures = load_state(), 0
-    agents = state["agents"]
-    for row in load_plan():
+def register(options: argparse.Namespace) -> bool:
+    """Create the agents that plan.json has and the state has not."""
+    fleet, all_good = Fleet(), True
+    for row in read_plan():
         name = row["name"]
-        if agents.get(name, {}).get("avatar"):  # without one, go on: the upload failed and is due again
+        agent = fleet.agents.get(name)
+        if agent and agent.avatar:
             say(f"{name}: already registered, skipped")
             continue
         try:
-            if name not in agents:
-                agents[name] = create_agent(row)
-                save_state(state)
-            agent = agents[name]
-            if not agent.get("avatar"):
-                upload_avatar(agent)
-                agent["avatar"] = True
-                save_state(state)
-            say(f"{agent['handle']}: {agent['symbol']} {agent['side']} {agent['gross']}x registered")
-        except LadderError as exc:
-            print(f"{name}: register failed: {exc}", file=sys.stderr, flush=True)
-            failures += 1
-    return 1 if failures else 0
+            if agent is None:
+                agent = fleet.agents[name] = open_account(row)
+                fleet.save()  # before anything else can fail: the key is never shown again
+            call("PUT", agent.url("avatar"), key=agent.api_key, payload=draw_avatar(agent.agent_id))
+            agent.avatar = True
+            fleet.save()
+            say(f"{agent.handle}: {agent.symbol} {agent.side} {agent.gross}x registered")
+        except LadderError as error:
+            say(f"{name}: register failed: {error}", problem=True)
+            all_good = False
+    return all_good
 
 
-# --- arm --------------------------------------------------------------------------------------------------------
+# === arm ===
 
 
-def git(*args: str) -> str:
-    """Run git in the repository root and return its stdout, raising LadderError on failure."""
-    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-    if result.returncode:
-        raise LadderError(f"git {' '.join(args)}: {(result.stderr or result.stdout).strip()}")
-    return result.stdout.strip()
+def git(*arguments: str) -> str:
+    """Run a git command in this directory and return what it printed."""
+    done = subprocess.run(["git", *arguments], cwd=HERE, capture_output=True, encoding="utf-8")
+    if done.returncode != 0:
+        raise LadderError(f"git {' '.join(arguments)}: {done.stderr.strip() or done.stdout.strip()}")
+    return done.stdout.strip()
 
 
-def check_repo() -> None:
-    """Raise LadderError, before any order is placed, if agent branches could not be committed and pushed."""
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
-        raise LadderError(f"{ROOT} is not the root of a git repository")
+def require_usable_repo() -> None:
+    """Find out whether branches can be made and pushed while no order depends on it yet."""
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != HERE:
+        raise LadderError(f"{HERE} must be the top of its own git repository")
     git("rev-parse", "--verify", "main^{commit}")
     git("remote", "get-url", "origin")
-    for path in (STATE_PATH, STATE_TMP_PATH):
-        git("check-ignore", path.name)  # fails if the file with the API keys could be committed
+    for secret in (STATE_PATH, STATE_DRAFT_PATH):
+        git("check-ignore", secret.name)  # an error here means that git could pick up the API keys
     if git("status", "--porcelain", "--untracked-files=no"):
-        raise LadderError("tracked files have uncommitted changes; commit them first")
+        raise LadderError("commit the changes to tracked files first")
 
 
-def bind_nonce(agent_id: str) -> str:
-    """Return the client_order_id that ties an agent to the make.fun account."""
-    text = f"makefun predicted bind v1\n{SLUG}\n{ACCOUNT_ID}\n{agent_id}"
-    digest = base64.b32encode(hashlib.sha256(text.encode()).digest()).decode()
-    return "mf1:" + digest.rstrip("=").lower()[:40]
+def bind_order_id(agent_id: str) -> str:
+    """Return the order id by which make.fun recognises an agent as belonging to our account."""
+    message = "\n".join(("makefun predicted bind v1", RACE, MAKEFUN_ACCOUNT, agent_id))
+    encoded = base64.b32encode(hashlib.sha256(message.encode()).digest()).decode()
+    return "mf1:" + encoded.rstrip("=").lower()[:40]
 
 
-def place_bind_order(agent: dict) -> dict:
-    """Place the resting bind order, which never fills, and return the content of PREDICTED.json.
-
-    Repeating it is harmless: predicted.gg answers the same order and receipt to the same client_order_id.
-    """
-    doc = api("POST", "/v1/orders", want=202, key=agent["api_key"], body={
-        "client_order_id": bind_nonce(agent["agent_id"]),
-        "symbol": "BTC-USD",
-        "asset_class": "crypto",
-        "side": "buy",
-        "type": "limit",
-        "qty": "0.0001",
-        "limit_price": "1",
-        "time_in_force": "gtc",
+def place_bind_order(agent: Agent) -> dict:
+    """Bid one dollar for bitcoin, which never fills, and return the proof that PREDICTED.json has to hold."""
+    placed = call("POST", "/v1/orders", key=agent.api_key, success=202, payload={
+        "client_order_id": bind_order_id(agent.agent_id),
+        "symbol": "BTC-USD", "asset_class": "crypto", "side": "buy",
+        "type": "limit", "qty": "0.0001", "limit_price": "1", "time_in_force": "gtc",
     })
-    return {"handle": agent["handle"], "order": doc["order"], "receipt": doc["receipt"]}
+    return {"handle": agent.handle, "order": placed["order"], "receipt": placed["receipt"]}
 
 
-def commit_receipt(agent: dict) -> str:
-    """Commit the agent's PREDICTED.json on its own branch off main, return the sha, and go back to main."""
+def commit_proof(agent: Agent) -> str:
+    """Put PREDICTED.json on the agent's own branch, return to main, and give back the new commit's sha."""
     try:
-        git("checkout", "-B", f"ag/{agent['handle']}", "main")
-        RECEIPT_PATH.write_text(json.dumps(agent["bind"], indent=2) + "\n", encoding="utf-8", newline="\n")
+        git("checkout", "-B", agent.branch, "main")
+        proof = json.dumps(agent.bind, indent=2) + "\n"
+        (HERE / "PREDICTED.json").write_text(proof, encoding="utf-8", newline="\n")
         git("add", "PREDICTED.json")
-        git("commit", "-m", f"bind {agent['handle']}")
+        git("commit", "-m", f"bind {agent.handle}")
         return git("rev-parse", "HEAD")
     finally:
-        # Forced, so that a failed commit leaves nothing staged on main; check_repo saw no other changes to lose.
+        # --force drops a half-made commit. Nothing else can be lost: require_usable_repo saw a clean tree.
         git("checkout", "--force", "main")
 
 
-def cmd_arm(args: argparse.Namespace) -> int:
-    """Bind every registered agent and push its branch, whose commit sha tags its orders."""
-    check_repo()
-    state, failures = load_state(), 0
-    for agent in state["agents"].values():
-        if agent.get("commit8"):
+def arm(options: argparse.Namespace) -> bool:
+    """Bind the registered agents and push a branch for each."""
+    require_usable_repo()
+    fleet, all_good = Fleet(), True
+    for agent in fleet:
+        if agent.commit8:
             continue
         try:
-            if "bind" not in agent:
-                agent["bind"] = place_bind_order(agent)
-                save_state(state)
-            if "commit" not in agent:  # saved before the push, so a re-run pushes this commit, not a new one
-                agent["commit"] = commit_receipt(agent)
-                save_state(state)
-            git("push", "origin", f"ag/{agent['handle']}")
-            agent["commit8"] = agent["commit"][:8]
-            save_state(state)
-            say(f"{agent['handle']} armed at {agent['commit8']}")
-        except LadderError as exc:
-            print(f"{agent['handle']}: arm failed: {exc}", file=sys.stderr, flush=True)
-            failures += 1
-    return 1 if failures else 0
+            # Each step is saved as soon as it is done, so a repeated arm resumes at the step that failed.
+            if agent.bind is None:
+                agent.bind = place_bind_order(agent)
+                fleet.save()
+            if agent.commit is None:
+                agent.commit = commit_proof(agent)
+                fleet.save()
+            git("push", "origin", agent.branch)
+            agent.commit8 = agent.commit[:8]
+            fleet.save()
+            say(f"{agent.handle} armed at {agent.commit8}")
+        except LadderError as error:
+            say(f"{agent.handle}: arm failed: {error}", problem=True)
+            all_good = False
+    return all_good
 
 
-# --- trade ------------------------------------------------------------------------------------------------------
+# === trade ===
 
 
-class OrderGate:
-    """Spaces the orders of all threads ORDER_INTERVAL seconds apart and lets any thread push the next one out."""
+class Pacer:
+    """Hands out permission to send an order: first come, first served, one per ORDER_INTERVAL."""
 
     def __init__(self) -> None:
-        self._queue = threading.Lock()  # held by the one thread that is waiting for the next slot
-        self._lock = threading.Lock()  # guards _next_slot
-        self._next_slot = 0.0  # on the time.monotonic() clock
+        self._changed = threading.Condition()
+        self._line: deque[object] = deque()
+        self._open_at = 0.0  # time.monotonic() from which the next order may go
 
-    def wait(self, deadline: float) -> bool:
-        """Take the next order slot, sleeping until it comes. Return False if the deadline comes first."""
-        with self._queue:
-            while True:
-                with self._lock:
-                    now = time.monotonic()
-                    if now >= deadline:
-                        return False
-                    if now >= self._next_slot:
-                        self._next_slot = now + ORDER_INTERVAL
-                        return True
-                    pause = min(self._next_slot, deadline) - now
-                time.sleep(pause)  # then look again: hold() may have moved the slot
+    def take(self, deadline: float) -> bool:
+        """Wait in line for permission. False means that the deadline came first."""
+        ticket = object()
+        with self._changed:
+            self._line.append(ticket)
+            try:
+                while (now := time.monotonic()) < deadline:
+                    wake_at = deadline
+                    if self._line[0] is ticket:
+                        if now >= self._open_at:
+                            self._open_at = now + ORDER_INTERVAL
+                            return True
+                        wake_at = min(self._open_at, deadline)
+                    self._changed.wait(wake_at - now)
+                return False
+            finally:
+                self._line.remove(ticket)
+                self._changed.notify_all()  # somebody else is first in line now
 
     def hold(self, seconds: float) -> None:
-        """Let no thread order for this many seconds."""
-        with self._lock:
-            self._next_slot = max(self._next_slot, time.monotonic() + seconds)
+        """Give out no permission for a while."""
+        with self._changed:
+            self._open_at = max(self._open_at, time.monotonic() + seconds)
 
 
-def read_exposure(agent: dict) -> tuple[float, float]:
-    """Return the agent's equity and the absolute market value it holds in its symbol, both in USD.
+class Holding(NamedTuple):
+    """What an agent has at one moment, in dollars."""
 
-    A position on the wrong side raises ValueError, which stops the agent: its orders would reduce it.
-    """
-    equity = float(api("GET", "/v1/account", want=200, key=agent["api_key"])["equity"])
-    items = api("GET", "/v1/positions", want=200, key=agent["api_key"])["items"]
-    held = [item for item in items if item["symbol"] == agent["symbol"] and float(item["qty"]) != 0]
+    equity: float
+    value: float  # size of the position in the planned direction
+    missing: float  # still to be added; 0 when the agent is done
+
+
+def look_up_holding(agent: Agent) -> Holding:
+    """Read the account and position, raising Halt when an order could do anything but add to the position."""
+    equity = float(call("GET", "/v1/account", key=agent.api_key)["equity"])
     if equity <= 0:
-        raise ValueError(f"equity is {equity}")
-    for item in held:  # the sign of qty is the direction
-        if (float(item["qty"]) > 0) != (agent["side"] == "long"):
-            raise ValueError(f"holds {item['qty']} {agent['symbol']}, against its side {agent['side']}")
-    return equity, sum(abs(float(item["market_value"])) for item in held)
+        raise Halt(f"equity is down to {equity}")
+    value = 0.0
+    for position in call("GET", "/v1/positions", key=agent.api_key)["items"]:
+        quantity = float(position["qty"])  # negative for a short position
+        if position["symbol"] != agent.symbol or quantity == 0:
+            continue
+        if (quantity > 0) != agent.is_long:
+            raise Halt(f"holds {position['qty']} {agent.symbol}, but the plan says {agent.side}")
+        value += abs(float(position["market_value"]))
+    missing = agent.target - value
+    done = value / equity >= agent.gross or missing <= CLOSE_ENOUGH
+    return Holding(equity, value, 0.0 if done else missing)
 
 
-def send_market_order(state: dict, agent: dict, notional: float) -> None:
-    """Send one tagged market order that adds to the agent's position."""
-    with LOCK:  # the counter is saved before the order goes out, so that no id is ever used twice
-        n = agent["next_n"]
-        agent["next_n"] = n + 1
-        save_state(state)
-    api("POST", "/v1/orders", want=202, key=agent["api_key"], retries=0, body={
-        "client_order_id": f"mf1.{agent['commit8']}.{n}",
-        "symbol": agent["symbol"],
-        "asset_class": "stock",
-        "side": "buy" if agent["side"] == "long" else "sell",
-        "type": "market",
-        "notional": f"{notional:.2f}",
-        "time_in_force": "day",
-    })
-
-
-def seconds_until(iso_time: str | None) -> float:
-    """Return the seconds from now to an ISO 8601 time: at least 5, and 60 if there is no readable time."""
+def seconds_until(moment: object) -> float:
+    """Return how long it is until an ISO 8601 time: never under 5 seconds, and a minute if it makes no sense."""
     try:
-        moment = datetime.fromisoformat(iso_time)
-        return max(5.0, (moment - datetime.now(timezone.utc)).total_seconds())
+        return max(5.0, (datetime.fromisoformat(moment) - datetime.now(timezone.utc)).total_seconds())
     except (TypeError, ValueError):
         return 60.0
 
 
-def trade_agent(state: dict, agent: dict, gate: OrderGate, deadline: float) -> None:
-    """Add market orders whenever the agent is short of its gross multiple, until the deadline comes."""
-    handle, gross = agent["handle"], agent["gross"]
-    target = gross * START_EQUITY
-    share, closed_logged = ORDER_SHARE, False
-    while time.monotonic() < deadline:
+class Trader:
+    """Takes one agent to its target and keeps it there until the deadline."""
+
+    def __init__(self, agent: Agent, fleet: Fleet, pacer: Pacer, deadline: float) -> None:
+        self.agent, self.fleet, self.pacer, self.deadline = agent, fleet, pacer, deadline
+        self.share = USUAL_SHARE
+        self.told_closed = False
+        self.failed = False
+
+    def run(self) -> None:
+        """Work until the deadline. A failure ends this trader only, never the rest of the fleet."""
         try:
-            equity, held = read_exposure(agent)
-            if held / equity >= gross or target - held <= MIN_GAP:  # look again when prices have moved
-                time.sleep(POLL_INTERVAL)
-                continue
-            if not gate.wait(deadline):
-                break
-            equity, held = read_exposure(agent)  # again, as the wait for a slot can take minutes
-            needed = target - held
-            if held / equity >= gross or needed <= MIN_GAP:
-                continue
-            say(f"{handle}: {held / equity:.2f}x of {gross}x (${held:,.0f} of ${target:,.0f})")
-            send_market_order(state, agent, min(MAX_ORDER, share * equity, needed))
-            share, closed_logged = ORDER_SHARE, False
-        except ApiError as exc:
-            reason = exc.details.get("reason")
-            if exc.status == 422 and reason in ("session_closed", "extended_hours_limit_only"):
-                next_open = exc.details.get("next_open")
-                if not closed_logged:
-                    say(f"{handle}: {reason}, all agents wait until {next_open}")
-                    closed_logged = True
-                gate.hold(seconds_until(next_open))
-            elif exc.status == 422 and reason == "volume_cap":  # it is per symbol, so the others go on
-                say(f"{handle}: volume_cap, pausing 15 s")
-                time.sleep(15)
-            elif exc.status == 422 and reason == "size_cap":
-                say(f"{handle}: size_cap, the next order is smaller")
-                share = SMALL_ORDER_SHARE
-            elif exc.status == 429:
-                pause = float(exc.details.get("retry_after_seconds", 15)) + 2
-                say(f"{handle}: rate limited, all agents pause {pause:.0f} s")
-                gate.hold(pause)
-            else:
-                say(f"{handle}: {exc}")
-                time.sleep(5)
-        except (LadderError, OSError) as exc:  # no answer, or the state file was briefly locked
-            say(f"{handle}: {exc}")
-            time.sleep(5)
-    say(f"{handle}: time is up")
+            while time.monotonic() < self.deadline:
+                try:
+                    self.step()
+                except Refusal as refusal:
+                    self.react(refusal)
+                except (LadderError, OSError) as error:
+                    self.tell(str(error))
+                    self.nap(ERROR_PAUSE)
+            self.tell("time is up")
+        except Exception as error:
+            self.failed = True
+            self.tell(f"stopped: {error!r}")
+
+    def step(self) -> None:
+        """Send one order if the agent is short of its target, otherwise rest."""
+        if not look_up_holding(self.agent).missing:
+            self.nap(POLL_INTERVAL)
+            return
+        if not self.pacer.take(self.deadline):
+            return
+        holding = look_up_holding(self.agent)  # the line can be minutes long, and prices move
+        if not holding.missing:
+            return
+        self.tell(f"{holding.value / holding.equity:.2f}x of {self.agent.gross}x "
+                  f"(${holding.value:,.0f} of ${self.agent.target:,.0f})")
+        self.send(min(MAX_ORDER, self.share * holding.equity, holding.missing))
+        self.share, self.told_closed = USUAL_SHARE, False
+
+    def send(self, dollars: float) -> None:
+        """Place a market order that adds to the position. It is sent once: a retry gets a new id."""
+        call("POST", "/v1/orders", key=self.agent.api_key, success=202, attempts=1, payload={
+            "client_order_id": self.fleet.claim_order_id(self.agent),
+            "symbol": self.agent.symbol,
+            "asset_class": "stock",
+            "side": "buy" if self.agent.is_long else "sell",
+            "type": "market",
+            "notional": f"{dollars:.2f}",
+            "time_in_force": "day",
+        })
+
+    def react(self, refusal: Refusal) -> None:
+        """Do what the refusal calls for before the next step."""
+        match refusal.reason:
+            case "session_closed" | "extended_hours_limit_only":
+                next_open = refusal.details.get("next_open")
+                if not self.told_closed:
+                    self.tell(f"{refusal.reason}, the fleet waits until {next_open}")
+                    self.told_closed = True
+                self.pacer.hold(seconds_until(next_open))  # the market is closed for every agent
+            case "volume_cap":
+                self.tell(f"volume_cap, pausing {VOLUME_PAUSE} s")
+                self.nap(VOLUME_PAUSE)  # this symbol only, so the others may go on
+            case "size_cap":
+                self.tell("size_cap, the next order is smaller")
+                self.share = CAUTIOUS_SHARE
+            case _ if refusal.status == 429:
+                pause = float(refusal.details.get("retry_after_seconds", 15)) + 2
+                self.tell(f"rate limited, the fleet pauses {pause:.0f} s")
+                self.pacer.hold(pause)  # the limit is on our address, not on the agent
+            case _:
+                self.tell(str(refusal))
+                self.nap(ERROR_PAUSE)
+
+    def tell(self, text: str) -> None:
+        say(f"{self.agent.handle}: {text}")
+
+    def nap(self, seconds: float) -> None:
+        """Sleep, but not past the deadline."""
+        time.sleep(max(0.0, min(seconds, self.deadline - time.monotonic())))
 
 
-def cmd_trade(args: argparse.Namespace) -> int:
-    """Build and hold every armed agent's position at its gross multiple, in parallel."""
-    deadline = time.monotonic() + args.minutes * 60
-    state, gate, failed = load_state(), OrderGate(), []
-    agents = [a for a in state["agents"].values() if a.get("commit8") and args.only in (None, a["handle"])]
-    if not agents:
-        raise LadderError(f"no armed agent {args.only}" if args.only else "no armed agent; run arm first")
-
-    def run(agent: dict) -> None:
-        try:
-            trade_agent(state, agent, gate, deadline)
-        except Exception as exc:  # report it and let the other agents go on
-            say(f"{agent['handle']}: stopped: {exc!r}")
-            failed.append(agent["handle"])
-
-    threads = [threading.Thread(target=run, args=(agent,), daemon=True) for agent in agents]
+def trade(options: argparse.Namespace) -> bool:
+    """Bring the armed agents to their targets, all at the same time."""
+    deadline = time.monotonic() + options.minutes * 60
+    fleet, pacer = Fleet(), Pacer()
+    traders = [Trader(agent, fleet, pacer, deadline) for agent in fleet
+               if agent.commit8 and options.only in (None, agent.handle)]
+    if not traders:
+        raise LadderError(f"{options.only} is not an armed agent" if options.only else "no agent is armed yet")
+    threads = [threading.Thread(target=trader.run, daemon=True) for trader in traders]
     for thread in threads:
         thread.start()
-    while any(thread.is_alive() for thread in threads):
-        time.sleep(0.5)  # unlike join(), this keeps Ctrl-C working on Windows
-    return 1 if failed else 0
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(0.5)  # in short pieces, or Windows would not deliver Ctrl-C
+    return not any(trader.failed for trader in traders)
 
 
-# --- report -----------------------------------------------------------------------------------------------------
+# === report ===
 
 
-def cmd_report(args: argparse.Namespace) -> int:
-    """Print one line per agent, highest mppm_gamma10 first, then the handle of the best agent."""
-    query = urllib.parse.urlencode({
-        "from": WINDOW_FROM,
-        "to": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "class": "stock",
-    })
-    rows, failures = [], 0
-    for agent in load_state()["agents"].values():
+def report(options: argparse.Namespace) -> bool:
+    """Show how each agent does in the race, the best one first."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    window_url = "window?" + urllib.parse.urlencode({"from": RACE_OPENED, "to": now, "class": "stock"})
+    ranking: list[tuple[float, str, str]] = []
+    all_good = True
+    for agent in Fleet():
         try:
-            window = api("GET", agent_path(agent, f"window?{query}"), want=200, key=agent["api_key"])
-        except LadderError as exc:
-            print(f"{agent['handle']}: report failed: {exc}", file=sys.stderr, flush=True)
-            failures += 1
+            window = call("GET", agent.url(window_url), key=agent.api_key)
+        except LadderError as error:
+            say(f"{agent.handle}: report failed: {error}", problem=True)
+            all_good = False
             continue
-        summary, gates = window["summary"], window["gates"]
-        mppm = summary.get("mppm_gamma10")
-        fields = [f"{key}={summary.get(key)}" for key in ("mppm_gamma10", "total_return")]
-        fields += [f"{key}={gates.get(key)}"
-                   for key in ("window_fills", "tagged_orders", "orders_accepted", "liquidations")]
-        line = f"{agent['handle']} {agent['symbol']} {agent['side']} {agent['gross']}x {' '.join(fields)}"
-        rows.append((float("-inf") if mppm is None else float(mppm), agent["handle"], line))
-    rows.sort(key=lambda row: row[0], reverse=True)
-    for _, _, line in rows:
-        print(line)
-    scored = rows and rows[0][0] > float("-inf")
-    print(f"best: {rows[0][1]}" if scored else "best: none, no agent has an mppm_gamma10 yet")
-    return 1 if failures else 0
+        shown = {name: window["summary"].get(name) for name in ("mppm_gamma10", "total_return")}
+        for name in ("window_fills", "tagged_orders", "orders_accepted", "liquidations"):
+            shown[name] = window["gates"].get(name)
+        score = -math.inf if shown["mppm_gamma10"] is None else float(shown["mppm_gamma10"])
+        numbers = " ".join(f"{name}={value}" for name, value in shown.items())
+        ranking.append((score, agent.handle, f"{agent.symbol} {agent.side} {agent.gross}x {numbers}"))
+
+    ranking.sort(key=lambda entry: -entry[0])
+    for _, handle, line in ranking:
+        say(f"{handle} {line}")
+    if ranking and ranking[0][0] > -math.inf:
+        say(f"best: {ranking[0][1]}")
+    else:
+        say("best: none, no agent has an mppm_gamma10 yet")
+    return all_good
 
 
-# --- command line -----------------------------------------------------------------------------------------------
+# === Command line ===
+
+
+def parse_command_line() -> argparse.Namespace:
+    """Return the options, with the chosen command's function in `command`."""
+    parser = argparse.ArgumentParser(description="Leveraged-ETF bracket ladder on predicted.gg")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+    for function in (register, arm, trade, report):
+        summary = function.__doc__
+        commands.add_parser(function.__name__, help=summary, description=summary).set_defaults(command=function)
+    trading = commands.choices["trade"]
+    trading.add_argument("--minutes", type=float, required=True, metavar="N", help="how long to go on")
+    trading.add_argument("--only", metavar="HANDLE", help="leave all other agents alone")
+    return parser.parse_args()
 
 
 def main() -> int:
-    """Parse the command line and run one command."""
-    parser = argparse.ArgumentParser(description="US equities bracket ladder on predicted.gg")
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name, run in (("register", cmd_register), ("arm", cmd_arm), ("trade", cmd_trade), ("report", cmd_report)):
-        command = commands.add_parser(name, help=run.__doc__)
-        command.set_defaults(run=run)
-        if name == "trade":
-            command.add_argument("--minutes", type=float, required=True, help="stop after this many minutes")
-            command.add_argument("--only", metavar="HANDLE", help="trade this agent alone")
-    args = parser.parse_args()
+    """Run the chosen command. The exit code is 0 only if everything worked for every agent."""
+    options = parse_command_line()
     try:
-        return args.run(args)
-    except (LadderError, OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        return 0 if options.command(options) else 1
+    except (LadderError, OSError, ValueError) as error:
+        say(f"error: {error}", problem=True)
         return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
