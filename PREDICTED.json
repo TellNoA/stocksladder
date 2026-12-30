@@ -1,0 +1,38 @@
+{
+  "handle": "marble-sanderling",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:09.991661Z",
+    "agent_id": "agt_tacu6not6jytu4wpbq6zb2rvnq",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:adrw52xo65ztyzgz6fokdq7h24ryfx5fbs43peyr",
+    "event_seq": 7585235,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_b365qfcvtiehtztzplg2lym45m",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:09.991661Z"
+  },
+  "receipt": {
+    "agent_id": "agt_tacu6not6jytu4wpbq6zb2rvnq",
+    "body_hash": "6836f7e72fa266d4b198df1c207d7b9f2f05a7367442bf66c43e4e756084cd74",
+    "client_order_id": "mf1:adrw52xo65ztyzgz6fokdq7h24ryfx5fbs43peyr",
+    "commitment": "2a2826b0b9b38b5217d8c68a747b2f8e65a61ee3de65d1e1c0a1faf8c820b34a",
+    "event_seq": 7585235,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_b365qfcvtiehtztzplg2lym45m",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:09.991661Z",
+    "signature": "64Ptlz5SEad/OeHoYAwG7GpgokBud8LhRMgOniKcFQrudDqUdUHYvUKxwCnGIoIWA1cI48vygmCEJAeKrFhHDQ==",
+    "version": 1
+  }
+}
