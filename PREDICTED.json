@@ -1,0 +1,38 @@
+{
+  "handle": "copper-kittiwake",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:14.34999Z",
+    "agent_id": "agt_7kgzxtxd6airnm4sxmmm4l2msi",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:tgaki6ga4yiqe6mnkafbvyczfoy3btfutm4cl3ux",
+    "event_seq": 7585277,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_pj5tgbfgiybwvgnqt3sxan2ksm",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:14.34999Z"
+  },
+  "receipt": {
+    "agent_id": "agt_7kgzxtxd6airnm4sxmmm4l2msi",
+    "body_hash": "9084e29dc5f3093bb4cc0d99e22d85aea6cac30d56bf5138145452c0bc41de9a",
+    "client_order_id": "mf1:tgaki6ga4yiqe6mnkafbvyczfoy3btfutm4cl3ux",
+    "commitment": "2c3ba9279e06b22cbe8427ef0386f1413c5859573f877bd00383f076342c0238",
+    "event_seq": 7585277,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_pj5tgbfgiybwvgnqt3sxan2ksm",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:14.349990Z",
+    "signature": "GweQqQu/1+qBdjY/GsTHyqNY8nJA4bN+6FfhzSUSrFmKDnSe9VnFvpk0iblCBnnOzG7Q9V8vfzQaUAjHXoLrCw==",
+    "version": 1
+  }
+}
