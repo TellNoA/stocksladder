@@ -1,0 +1,38 @@
+{
+  "handle": "quartz-phalarope",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:27.838362Z",
+    "agent_id": "agt_e3hwarbtwxeebhkh7ird6yraz4",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:jarjj7jila5toeyymx5nhosw235ib4tk3yi72xk5",
+    "event_seq": 7585447,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_am4o74dn3bghrfwyvndnriw5lq",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:27.838362Z"
+  },
+  "receipt": {
+    "agent_id": "agt_e3hwarbtwxeebhkh7ird6yraz4",
+    "body_hash": "f0c1f10e45e462b6e5eef4ab81234fc9808c69bc93c36c9729f229dd5dd724cc",
+    "client_order_id": "mf1:jarjj7jila5toeyymx5nhosw235ib4tk3yi72xk5",
+    "commitment": "3619f4ca707e83369edce6de597718516db5fb1ef64aab2f898e59a4da426195",
+    "event_seq": 7585447,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_am4o74dn3bghrfwyvndnriw5lq",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:27.838362Z",
+    "signature": "fkEOfnHoe7S7TyeYaAzdBuzy0HIB+ZDA7rjKqysvnabZmk/OBRsPCYcT6YcUpTgaFU1B3qNF0m1ufjUr76PxDg==",
+    "version": 1
+  }
+}
