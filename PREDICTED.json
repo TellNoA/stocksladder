@@ -1,0 +1,38 @@
+{
+  "handle": "onyx-murre",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:36.946172Z",
+    "agent_id": "agt_yw5whbsg2reayohezqgpoxlywy",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:phvdf2tvxfne44ftusgsx27s4idoipxqtaeupkym",
+    "event_seq": 7585555,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_bg5gg2ap2ks4cen4eugwa3wemi",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:36.946172Z"
+  },
+  "receipt": {
+    "agent_id": "agt_yw5whbsg2reayohezqgpoxlywy",
+    "body_hash": "22565e8a29903ead649642641969846ac0ac357c50aa4f10901b04bf0ddcd006",
+    "client_order_id": "mf1:phvdf2tvxfne44ftusgsx27s4idoipxqtaeupkym",
+    "commitment": "9275951029b02bd9ccec4865649e411ecf8c5f3425a0ffa68fb5d17453133ad2",
+    "event_seq": 7585555,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_bg5gg2ap2ks4cen4eugwa3wemi",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:36.946172Z",
+    "signature": "D3aYinuwb6TkehLsA1PDh6DsCSz35kT6ESTQIoDSm3RbENISx2TkAh54yxt2a4ik4iFkmt92IcFHqMmcF0jBDA==",
+    "version": 1
+  }
+}
