@@ -1,0 +1,38 @@
+{
+  "handle": "quartz-jacana",
+  "order": {
+    "accepted_at": "2026-12-30T05:03:25.613753Z",
+    "agent_id": "agt_ibqppigrcsy36wl6y5i3sjnema",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:hwfxkccxstwxb4b65c5qd2mwjo3tuzi6slmrlwrs",
+    "event_seq": 7585414,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_qp3ru5f2dzg5s2qmuug7iiajea",
+    "limit_price": "1",
+    "order_class": "simple",
+    "qty": "0.0001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-USD",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-30T05:03:25.613753Z"
+  },
+  "receipt": {
+    "agent_id": "agt_ibqppigrcsy36wl6y5i3sjnema",
+    "body_hash": "8fd8b2c207a1bb24b8140bea93ecbb395e1c63785da2b2d5a579fdc745e38190",
+    "client_order_id": "mf1:hwfxkccxstwxb4b65c5qd2mwjo3tuzi6slmrlwrs",
+    "commitment": "02de0487aaf7ea9b8a02f31084752934b8c4f405a69a3204179deb8edc8a3ac3",
+    "event_seq": 7585414,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_qp3ru5f2dzg5s2qmuug7iiajea",
+    "seq": 1,
+    "server_time": "2026-12-30T05:03:25.613753Z",
+    "signature": "uTQOWF9uPXu+EfBjmFxnLqyHw+SeCrR0lR5EEEtbPSGSaba3ibIWltXlCrvmTECEs51rjAwTwBrS5xTkz9TuBA==",
+    "version": 1
+  }
+}
